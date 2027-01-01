@@ -564,6 +564,20 @@ const SLOT_KEY = 'd3gate.slot.v1';
 function save() { try { localStorage.setItem(SAVE_KEY, JSON.stringify(S)); } catch (e) {} }
 function load() { try { return JSON.parse(localStorage.getItem(SAVE_KEY)); } catch (e) { return null; } }
 function slotLoad() { try { return JSON.parse(localStorage.getItem(SLOT_KEY)); } catch (e) { return null; } }
+/* 老存档里若响应已完成却还挂着封锁，视为响应到达，直接解开，避免卡死在队列暂停 */
+function healState(s) {
+  if (!s) return s;
+  if (s.sealed && s.waited) {
+    s.sealed = false; s.sealSec = 0; s.gateOpen = false;
+    if (Array.isArray(s.log)) {
+      s.log.unshift('收容局响应到达，封锁已解除，队列恢复。');
+      if (s.log.length > 8) s.log.pop();
+    }
+  }
+  if (s.sealed && !s.cover) s.cover = true;
+  if (typeof s.phoneLeft !== 'number' || s.phoneLeft < 0) s.phoneLeft = TUNE.phonePerShift;
+  return s;
+}
 
 /* 封面页：不写进 S，免得刷新时把进度覆盖掉 */
 let TITLE = true, TITLE_NOTE = '';
@@ -583,7 +597,7 @@ function titleHTML() {
   </div>`;
 }
 function enterGame(x, msg) {
-  S = Object.assign(fresh(), x || {}, { meta: Object.assign(blankMeta(), (x || {}).meta || {}) });
+  S = healState(Object.assign(fresh(), x || {}, { meta: Object.assign(blankMeta(), (x || {}).meta || {}) }));
   syncBonds(); applyShift(); TITLE = false;
   if (!S.ov) S.ov = 'brief';
   if (msg) note(msg);
@@ -592,7 +606,7 @@ function enterGame(x, msg) {
 let S = (() => {
   const x = load();
   if (!x) return fresh();
-  return Object.assign(fresh(), x, { meta: Object.assign(blankMeta(), x.meta || {}) });
+  return healState(Object.assign(fresh(), x, { meta: Object.assign(blankMeta(), x.meta || {}) }));
 })();
 
 const cur = () => DATA.queue[S.qi] || null;
@@ -1103,14 +1117,22 @@ function overlayHTML() {
     case 'confirmCover': return ov('二 次 确 认', `<div class="desc">打开保护罩即留痕。</div>`, `${btn('确认','coverDo','','class="warn"')}${back}`);
     case 'confirmSeal': return ov('二 次 确 认', `<div class="desc">紧急封闭。</div>`, `${btn('确认','sealDo','','class="warn"')}${back}`);
     case 'emergency': {
-      const rows = [['有机玻璃保护罩',S.cover?'已打开':'闭合'],['紧急封闭',S.sealed?'已启动 · 内外闸落锁':'未启动'],['响应倒计时',S.sealed?'90 秒 · 队列暂停':'—'],['切断广播',S.radio?'已切断':'—'],['静默封门',S.silent?'已执行':'—'],['等待收容局响应',S.waited?'已完成 · 封锁解除':'—']]
+      const rows = [['有机玻璃保护罩',S.cover?'已打开':'闭合'],
+        ['紧急封闭',S.sealed?'已启动 · 内外闸落锁':'未启动'],
+        ['响应倒计时',S.sealed?'90 秒 · 队列暂停':(S.waited?'已结束':'—')],
+        ['切断广播',S.radio?'已切断':'—'],
+        ['静默封门',S.silent?'已执行':'—'],
+        ['等待收容局响应',S.sealed?'待完成 · 点下方按钮解除封锁':(S.waited?'已完成 · 封锁解除':'—')]]
         .map(([k,v])=>`<div class="field"><span>${k}</span><span>${esc(v)}</span></div>`).join('');
-      return ov('应 急 控 制 面 板', `${rows}${S.sealed ? '<div class="rec bad">玻璃大屏已转入封锁态。点「等待收容局响应」结束倒计时，闸门与队列才会恢复。</div>' : ''}`,
+      const tip = S.sealed
+        ? '<div class="rec bad">玻璃大屏已转入封锁态。点「等待收容局响应」结束倒计时，闸门与队列才会恢复。</div>'
+        : (S.waited ? '<div class="rec hi">收容局响应已完成，封锁解除，队列恢复。</div>' : '');
+      return ov('应 急 控 制 面 板', `${rows}${tip}`,
         `${btn('打开保护罩','emergency','cover',S.cover?'disabled class="on"':'class="warn"')}
          ${btn('紧急封闭','emergency','seal',(!S.cover||S.sealed)?'disabled':'class="warn"')}
          ${btn('切断广播','emergency','radio',(!S.cover||S.radio)?'disabled':'')}
          ${btn('静默封门','emergency','silent',(!S.cover||S.silent)?'disabled':'')}
-         ${btn('等待收容局响应','emergency','wait',(!S.cover||S.waited)?'disabled':'')}${back}`);
+         ${btn('等待收容局响应','emergency','wait',S.sealed?'class="primary"':(S.waited?'disabled class="on"':'disabled'))}${back}`);
     }
     case 'archive': {
       const tabs = ['图鉴','关系','成就'].map(x=>btn(x,'archiveTab',x,S.archiveTab===x?'class="on"':'')).join('');
@@ -1414,12 +1436,10 @@ function act(a, v) {
       else if (v === 'seal' && S.cover && !S.sealed) { S.confirm=''; S.ov='confirmSeal'; }
       else if (v === 'radio' && S.cover && !S.radio) { S.radio=true; unlock('祁野', '封锁事件 / 封锁令签字栏'); note('切断广播。'); }
       else if (v === 'silent' && S.cover && !S.silent) { S.silent=true; unlock('祁野', '封锁事件 / 封锁令签字栏'); note('静默封门。'); }
-      else if (v === 'wait' && S.cover && !S.waited) {
-        S.waited = true;
-        if (S.sealed) {
-          S.sealed = false; S.sealSec = 0;
-          note('收容局响应到达，90 秒倒计时结束，封锁解除，队列恢复。');
-        } else note('等待收容局响应：90 秒。');
+      else if (v === 'wait' && S.sealed) {
+        S.waited = true; S.sealed = false; S.sealSec = 0; S.confirm = '';
+        S.ov = 'emergency';
+        note('收容局响应到达，90 秒倒计时结束，封锁解除，队列恢复。');
       }
       break;
     }
@@ -1427,7 +1447,7 @@ function act(a, v) {
       S.traces.push(`第 ${S.cycle} 周目 第 ${S.shift} 班 打开保护罩`);
       S.ov='emergency'; S.confirm=''; note('打开保护罩，留痕。'); break;
     case 'sealDo': {
-      S.sealed = true; S.gateOpen = false; S.sealSec = 90;
+      S.sealed = true; S.gateOpen = false; S.sealSec = 90; S.waited = false;
       S.ov=''; S.confirm='';
       S.traces.push(`第 ${S.cycle} 周目 第 ${S.shift} 班 紧急封闭`);
       note('紧急封闭：内外闸同时落锁，广播转入收容局响应频道，队列暂停。点应急 → 等待收容局响应解除。');
@@ -1457,7 +1477,7 @@ function act(a, v) {
       try {
         const t = $('#codeBox').value.trim(); if (!t) break;
         const x = JSON.parse(decodeURIComponent(escape(atob(t))));
-        S = Object.assign(fresh(), x, { meta: Object.assign(blankMeta(), x.meta || {}) });
+        S = healState(Object.assign(fresh(), x, { meta: Object.assign(blankMeta(), x.meta || {}) }));
         syncBonds(); applyShift(); S.ov=''; note('存档码已导入。');
       } catch (e) { note('存档码无法读取。'); }
       break;
