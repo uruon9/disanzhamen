@@ -6,6 +6,7 @@
 const TUNE = {
   extremeBase: .06, extremeCap: .20, extremeStep: .005,
   tensionBase: .08, tensionStep: .015, tensionCap: .48,
+  outEntityRate: .06, phonePerShift: 2,
   returnChance: .32, bias: .14, issueBase: .10, normalOver: .05, overExtra: .10,
   diffPush: .16, diffPushDirective: .45,
   conflictChance: .14,
@@ -105,6 +106,12 @@ const POOL = {
     ['住址区：{z}。','上次出楼：上旬。','返回时段：{ret}。'],
   ],
   slip: ['答得和证件一样。','停了一下才答。','把住址区说成了邻区。','重复了一遍事由。'],
+  phone: {
+    out: ['家里有人接，说是家属，本人还在屋里。','家里有人接，说本人正要出门。','本人接的，说等下就下楼。'],
+    back: ['家里有人接，说本人还没回来。','家里有人接，说是家属，说本人快到楼下了。'],
+    odd: ['家里有人接，说本人一直在家，没出去过。','家里有人接，说这边的人早就回来了。','家里有人接，说家里那位从不这个时段出门。'],
+    none: ['无人接听，只有接线音。','线路通着，没人接。'],
+  },
 
   events: [
     { t:'收容局巡查', x:'移送执勤科到门岗核对本班上报存根，合上档案时没给结论。', tag:'巡查' },
@@ -401,6 +408,8 @@ function applyShift(forceExtreme) {
     };
     obj.inRegister = !['搬出','移送收容'].includes(obj.change);
     obj.libStale = r() < TUNE.conflictChance;
+    // 内线电话：打去住户家里，有人接才给得出话；话与眼前人自述对不上时是线索，不是判定
+    obj.home = { occupied: r() < .62, odd: !!entity || r() < .14 };
     residents[id] = obj;
     if (entity) residents[id].entity = entity.no;
     return { id, name, zone };
@@ -420,10 +429,15 @@ function applyShift(forceExtreme) {
       if (!rr) { x = mkResident(null); }
       else {
         x = { id: rid, name: rr.name, zone: rr.zone };
-        entity = rr.entity ? POOL.entities.find(e => e.no === rr.entity) : null;
+        // 伪人主要在回楼队列出现：出去时正常，回来时已经是另一种东西
+        entity = rr.entity ? POOL.entities.find(e => e.no === rr.entity)
+          : (r() < tension ? weightedEntity(r) : null);
+        if (entity) { rr.entity = entity.no; if (rr.home) rr.home.odd = true; }
       }
     } else {
-      entity = extreme || r() < tension ? weightedEntity(r) : null;
+      // 出楼基本不会有伪人；极端天气日例外，来的必为伪人
+      entity = extreme ? weightedEntity(r)
+        : (r() < tension * TUNE.outEntityRate ? weightedEntity(r) : null);
       x = mkResident(entity);
     }
     const q = { kind, id: x.id, name: x.name, entity: entity ? entity.no : null,
@@ -531,7 +545,8 @@ function fresh() {
     paper: { id: '', sign: false, marked: false, doubt: false, fold: 0, back: false },
     term: { screen: 1, bill: false, stub: false, archived: false, diff: false, unreturned: false, refreshed: false },
     report: { compared: false, doubt: false, read: false, review: '' },
-    cover: false, sealed: false, radio: false, silent: false, waited: false,
+    cover: false, sealed: false, radio: false, silent: false, waited: false, sealSec: 0,
+    phoneLeft: TUNE.phonePerShift, phoneCard: null, phoneLog: '',
     stamped: null, gateOpen: false, writeoff: false, violations: 0,
     orders: [], delivered: false, parcel: null,
     unlocked: {}, stages: {}, reception: false, visitor: null, deputy: false, storySeen: false, withHim: false,
@@ -545,8 +560,35 @@ function fresh() {
   };
 }
 const SAVE_KEY = 'd3gate.save.v1';
+const SLOT_KEY = 'd3gate.slot.v1';
 function save() { try { localStorage.setItem(SAVE_KEY, JSON.stringify(S)); } catch (e) {} }
 function load() { try { return JSON.parse(localStorage.getItem(SAVE_KEY)); } catch (e) { return null; } }
+function slotLoad() { try { return JSON.parse(localStorage.getItem(SLOT_KEY)); } catch (e) { return null; } }
+
+/* 封面页：不写进 S，免得刷新时把进度覆盖掉 */
+let TITLE = true, TITLE_NOTE = '';
+function titleHTML() {
+  const hasSave = !!load(), hasSlot = !!slotLoad();
+  return `<div class="title-inner">
+    <div class="title-mark">第 叁 闸 门</div>
+    <div class="title-sub">太阳风暴之后 · 第叁居民基地门禁署 · 门岗查验员</div>
+    <div class="title-gate"><i></i><i></i><span></span></div>
+    <div class="title-keys">
+      ${btn('开始游戏', 'titleNew', '', 'class="primary"')}
+      ${btn('继续游戏', 'titleContinue', '', hasSave ? '' : 'disabled')}
+      ${btn('存档', 'titleSave')}
+      ${btn('读档', 'titleLoad', '', hasSlot ? '' : 'disabled')}
+    </div>
+    <div class="title-note">${esc(TITLE_NOTE || '进度存在本机浏览器 · 换设备请用档案里的存档码')}</div>
+  </div>`;
+}
+function enterGame(x, msg) {
+  S = Object.assign(fresh(), x || {}, { meta: Object.assign(blankMeta(), (x || {}).meta || {}) });
+  syncBonds(); applyShift(); TITLE = false;
+  if (!S.ov) S.ov = 'brief';
+  if (msg) note(msg);
+  render();
+}
 let S = (() => {
   const x = load();
   if (!x) return fresh();
@@ -604,7 +646,8 @@ function statusHTML() {
     ['翻档剩余次数', S.flips], ['室外天气', S.weather], ['室内恒温', '是'],
   ];
   return `<div class="row">${items.map(([k, v]) => `<span>${k} <b>${esc(v)}</b></span>`).join('')}</div>
-    <div class="sub">${btn('简报', 'top', 'brief')}${btn('应急', 'top', 'emergency')}${btn('档案', 'top', 'archive')}</div>`;
+    <div class="sub">${S.sealed ? '<span class="status-alarm">紧急封闭 · 响应中</span>' : ''}
+      ${btn('简报', 'top', 'brief')}${btn('应急', 'top', 'emergency')}${btn('档案', 'top', 'archive')}</div>`;
 }
 
 /* ---------- 玻璃大屏 ---------- */
@@ -633,16 +676,19 @@ function glassHTML() {
     S.romanceState.length ? `<b>${esc(S.romanceState[S.romanceState.length-1])}</b>` : '',
   ].filter(Boolean).join('<br>');
   const hudR = [
-    `闸门 <b>${S.sealed ? '封闭' : (S.gateOpen ? '已开' : '闭合')}</b>`,
+    `闸门 <b>${S.sealed ? '紧急封闭' : (S.gateOpen ? '已开' : '闭合')}</b>`,
+    S.sealed ? '<b class="alarm">响应倒计时 90 秒 · 队列暂停</b>' : '',
     `读数概览 <b>${q ? (DATA.reports[repKey()]?.advice || '建议放行') : '待叫号'}</b>`,
     `窗外 <b>${esc(S.weather)}</b>`,
     `<b>${esc(S.indoor)}</b>`,
-  ].join('<br>');
+  ].filter(Boolean).join('<br>');
+  const seal = S.sealed ? `<div class="seal-bar">紧 急 封 闭 · 收 容 局 响 应 中 · 队 列 暂 停</div><div class="seal-veil"></div>` : '';
   return `<div class="scene"><div class="lamp"></div></div>
     <div class="gate"><i></i><i></i><span class="led"></span></div>
     <div class="frame"></div><div class="mullion"></div>
     ${fig}
     ${S.extreme ? '<div class="weather-veil"></div>' : ''}
+    ${seal}
     <div class="reflect"></div><div class="scanlines"></div>
     <div class="hud t">玻 璃 大 屏 · 第叁闸门</div>
     <div class="hud l">${hudL}</div>
@@ -774,14 +820,24 @@ function deskHTML() {
     <div class="desk-grid">${idCard}${stampCard}${residentCard}${machineCard}${billCard}${paperCard}</div>`;
 }
 
+function phoneHTML() {
+  const q = cur();
+  return `<div class="panel phone"><h3>内 线 电 话</h3>
+    <div class="field"><span>本班剩余</span><span>${S.phoneLeft} 次</span></div>
+    <div class="desc">办公桌角一台内线电话，可拨到住户家里。有人接才问得出话，话只作线索，不作判定。</div>
+    <div class="keys" style="margin-top:8px">${btn('拨号','phone','',(!q || S.phoneLeft<=0)?'disabled':'class="primary"')}</div>
+    ${S.phoneLog ? `<div class="rec hi">${esc(S.phoneLog)}</div>` : ''}
+  </div>`;
+}
+
 function checkHTML() {
   const q = cur();
-  const canNext = S.qi < DATA.queue.length - 1 && (S.qi === -1 || S.gateOpen || (S.stamped && S.stamped !== '放行章') || S.writeoff);
+  const canNext = !S.sealed && S.qi < DATA.queue.length - 1 && (S.qi === -1 || S.gateOpen || (S.stamped && S.stamped !== '放行章') || S.writeoff);
   const canStamp = S.collected && !S.stamped && !S.deputy;
   const sbtn = (label, act, v, on, dis) => btn(label, act, v, `${on ? 'class="on"' : ''} ${dis ? 'disabled' : ''}`);
   const stamps = ['放行章', '复核扣留章', '上报收容局章'].map(x =>
     sbtn(x, 'stamp', x, S.stamped === x, !canStamp)).join('');
-  return `${deskHTML()}
+  return `${deskHTML()}${phoneHTML()}
   <div class="panel"><h3>递 交 位</h3>
     <div class="field"><span>当前队列</span><span>${q ? `${q.kind} · ${q.name} · ${q.id}` : '未叫号'}</span></div>
     <div class="field"><span>已收文书</span><span>${S.collected ? (S.phase === '出楼' ? '身份证件 / 出楼申请单·居民联' : '身份证件 / 回楼核验单（盖章件）') : '—'}</span></div>
@@ -821,25 +877,47 @@ function checkHTML() {
 }
 
 function paperHTML() {
-  const p = S.paper;
+  const p = S.paper, q = cur();
+  const r = p.id ? DATA.residents[p.id] : null;
+  const out = !!r && !p.back;
+  const dis = out ? '' : 'disabled';
+  const folds = [
+    { name:'原始申请表副本', rows: r ? [
+      ['证件号', r.id], ['姓名', r.name], ['住址区', r.zone],
+      ['签发日期', r.issued], ['签发章样式', r.stamp], ['小照片底档', r.photo],
+      ['身份证件有效期', r.valid], ['两联编号', r.billNo], ['骑缝', r.seam],
+    ] : [] },
+    { name:'签名样本', rows: r ? [
+      ['签名字样基准', r.sign], ['居民联签名字样', r.signMatch],
+      ['比对结果', p.sign ? (r.signMatch === '与样本一致' ? '与样本一致' : '与样本不符') : '未比对'],
+    ] : [] },
+    { name:'最新《居民变更记录》', rows: r ? [
+      ['变更记录', r.change], ['在册', r.inRegister ? '是' : '否'],
+      ['盖章班次', r.stubShiftOk ? '与本班一致' : '对不上'],
+      ['库状态', r.libStale ? '纸档已更新，终端可能滞后' : '与终端同步'],
+    ] : [] },
+  ];
+  const fold = folds[p.fold] || folds[0];
+  const canLookup = q && S.flips > 0 && (!out || p.id !== q.id);
   return `
   <div class="panel"><h3>纸 质 档 案 区 · 翻档剩余 ${S.flips}</h3>
-    <div class="screens">${['原始申请表副本','签名样本','最新《居民变更记录》'].map((x,i)=>btn(x,'paperFlip',i,p.fold===i?'class="on"':'')).join('')}</div>
-    <div class="keys">${btn('按证件号检索','paperLookup','', (S.flips<=0?'disabled':''))}${btn('比对签名','paperSign','',p.sign?'class="on"':'')}${btn('标记在册·不在册','paperMark','',p.marked?'class="on"':'')}${btn('标记疑点','paperDoubt','',p.doubt?'class="on"':'')}${btn('放回','paperBack')}</div>
-    ${p.id && DATA.residents[p.id] ? `<div style="margin-top:8px">${[
-      ['证件号',p.id],['姓名',DATA.residents[p.id].name],['住址区',DATA.residents[p.id].zone],
-      ['签发章样式',DATA.residents[p.id].stamp],['小照片底档',DATA.residents[p.id].photo],
-      ['签发日期',DATA.residents[p.id].issued],['签名字样',DATA.residents[p.id].sign],
-      ['居民联签名字样',DATA.residents[p.id].signMatch],
-      ['两联编号',DATA.residents[p.id].billNo],['骑缝',DATA.residents[p.id].seam],
-      ['身份证件有效期',DATA.residents[p.id].valid],
-      ['变更记录',DATA.residents[p.id].change],
-      ['在册',DATA.residents[p.id].inRegister ? '是' : '否'],
-      ['盖章班次',DATA.residents[p.id].stubShiftOk ? '与本班一致' : '对不上'],
-    ].map(([k,v])=>`<div class="field"><span>${k}</span><span>${esc(v)}</span></div>`).join('')}</div>` : '<div class="desc" style="margin-top:8px">三叠未抽出。</div>'}
-    ${p.sign ? `<div class="rec ${DATA.residents[p.id]?.signMatch === '与样本一致' ? 'hi':'bad'}">居民联签名字样${esc(DATA.residents[p.id]?.signMatch || '')}。</div>` : ''}
-    ${p.marked ? `<div class="rec ${DATA.residents[p.id]?.inRegister ? 'hi':'bad'}">《居民变更记录》为准，${DATA.residents[p.id]?.inRegister ? '在册':'不在册'}。</div>` : ''}
-    ${p.doubt ? '<div class="rec bad">疑点便签已挂到本次查验记录。</div>' : ''}
+    <div class="screens">${folds.map((x,i)=>btn(x.name,'paperFlip',i,
+      p.fold===i ? 'class="on"' : (out ? '' : 'class="muted"'))).join('')}</div>
+    <div class="keys">
+      ${btn('按证件号检索','paperLookup','', canLookup ? 'class="primary"' : 'disabled')}
+      ${btn('比对签名','paperSign','', [p.sign?'class="on"':'',dis].filter(Boolean).join(' '))}
+      ${btn('标记在册·不在册','paperMark','', [p.marked?'class="on"':'',dis].filter(Boolean).join(' '))}
+      ${btn('标记疑点','paperDoubt','', [p.doubt?'class="on"':'',dis].filter(Boolean).join(' '))}
+      ${btn('放回','paperBack','', out ? '' : 'disabled')}
+    </div>
+    ${S.flips <= 0 ? '<div class="rec bad">翻档次数已用尽；文书用品里的存根簿、骑缝尺可以补。</div>' : ''}
+    ${out ? `<div class="paper-sheet"><div class="p-head"><b>${esc(fold.name)}</b><small>${esc(p.id)}</small></div>
+      ${fold.rows.map(([k,v])=>`<div class="field"><span>${esc(k)}</span><span>${esc(v)}</span></div>`).join('')}
+      <div class="hint">三叠已抽出，点上方名称换一叠看。</div></div>`
+      : `<div class="desc" style="margin-top:8px">${p.back ? '三叠已放回，可重新检索。' : '三叠未抽出。先点「按证件号检索」。'}</div>`}
+    ${p.sign && out ? `<div class="rec ${r.signMatch === '与样本一致' ? 'hi':'bad'}">居民联签名字样${esc(r.signMatch)}，已与签名样本比对。</div>` : ''}
+    ${p.marked && out ? `<div class="rec ${r.inRegister ? 'hi':'bad'}">《居民变更记录》为准，${r.inRegister ? '在册':'不在册'}。</div>` : ''}
+    ${p.doubt && out ? '<div class="rec bad">疑点便签已挂到本次查验记录。</div>' : ''}
   </div>`;
 }
 
@@ -1010,13 +1088,24 @@ function overlayHTML() {
       const rows = DATA.catalog.map(x => `<tr><td>${x.no}</td><td>${esc(x.look)}</td><td>${esc(x.read)}</td><td>${esc(x.act)}</td><td>${esc(x.lv)}</td></tr>`).join('');
       return ov('《异常实体分类与查验规程》', `<table><tr><th>编号</th><th>外观特征</th><th>读数特征</th><th>行为破绽</th><th>处置等级</th></tr>${rows}</table>`, back);
     }
+    case 'phone': {
+      const q = cur(); if (!q) return '';
+      const c = DATA.residents[q.id] || {}, card = S.phoneCard || {};
+      const rows = [
+        ['拨号 / 住址区', `${esc(c.zone || '—')} · ${esc(q.id)}`],
+        ['住户家里', card.occupied ? '有人接' : '无人接听'],
+        ['答话', card.reply || '—'],
+      ].map(([k, val]) => `<div class="field"><span>${k}</span><span>${val}</span></div>`).join('');
+      return ov('内 线 电 话', `${rows}<div class="hint">只给线索，不作判定；判定仍在查验台落章。</div>`,
+        `${btn('记入查验记录','phoneNote','','class="primary"')}${btn('挂断','close')}`);
+    }
     case 'confirmStamp': return ov('二 次 确 认', `<div class="desc">${esc(S.confirm)}　盖章不可逆。</div>`, `${btn('确认','stampDo',S.confirm,'class="warn"')}${back}`);
     case 'confirmCover': return ov('二 次 确 认', `<div class="desc">打开保护罩即留痕。</div>`, `${btn('确认','coverDo','','class="warn"')}${back}`);
     case 'confirmSeal': return ov('二 次 确 认', `<div class="desc">紧急封闭。</div>`, `${btn('确认','sealDo','','class="warn"')}${back}`);
     case 'emergency': {
-      const rows = [['有机玻璃保护罩',S.cover?'已打开':'闭合'],['紧急封闭',S.sealed?'已启动':'未启动'],['切断广播',S.radio?'已切断':'—'],['静默封门',S.silent?'已执行':'—'],['等待收容局响应',S.waited?'90 秒':'—']]
+      const rows = [['有机玻璃保护罩',S.cover?'已打开':'闭合'],['紧急封闭',S.sealed?'已启动 · 内外闸落锁':'未启动'],['响应倒计时',S.sealed?'90 秒 · 队列暂停':'—'],['切断广播',S.radio?'已切断':'—'],['静默封门',S.silent?'已执行':'—'],['等待收容局响应',S.waited?'已完成 · 封锁解除':'—']]
         .map(([k,v])=>`<div class="field"><span>${k}</span><span>${esc(v)}</span></div>`).join('');
-      return ov('应 急 控 制 面 板', rows,
+      return ov('应 急 控 制 面 板', `${rows}${S.sealed ? '<div class="rec bad">玻璃大屏已转入封锁态。点「等待收容局响应」结束倒计时，闸门与队列才会恢复。</div>' : ''}`,
         `${btn('打开保护罩','emergency','cover',S.cover?'disabled class="on"':'class="warn"')}
          ${btn('紧急封闭','emergency','seal',(!S.cover||S.sealed)?'disabled':'class="warn"')}
          ${btn('切断广播','emergency','radio',(!S.cover||S.radio)?'disabled':'')}
@@ -1131,6 +1220,20 @@ function act(a, v) {
   const q = cur();
   sfx(sfxKind(a, v));
   switch (a) {
+    case 'titleNew': TITLE_NOTE = ''; enterGame(null, '新委派已下发。'); return;
+    case 'titleContinue': {
+      const x = load(); if (!x) return;
+      TITLE_NOTE = ''; enterGame(x, '已接着上次的班次。'); return;
+    }
+    case 'titleSave': {
+      try { localStorage.setItem(SLOT_KEY, JSON.stringify(S)); TITLE_NOTE = '已存档到本机存档位。'; }
+      catch (e) { TITLE_NOTE = '本机存档写入失败。'; }
+      render(); return;
+    }
+    case 'titleLoad': {
+      const x = slotLoad(); if (!x) return;
+      TITLE_NOTE = ''; enterGame(x, '已读取本机存档位。'); return;
+    }
     case 'tab': S.tab = v; S.sub = ''; break;
     case 'sub': S.sub = v; S.ov = ''; if (v === '') S.tab = 'off'; break;
     case 'top': S.ov = v; S.confirm = ''; break;
@@ -1152,7 +1255,7 @@ function act(a, v) {
       S.paper = { id:'', sign:false, marked:false, doubt:false, fold:0, back:false };
       S.term = { screen:1, bill:false, stub:false, archived:false, diff:false, unreturned:false, refreshed:false };
       S.report = { compared:false, doubt:false, read:false, review:'' };
-      S.delivered = false;
+      S.delivered = false; S.phoneCard = null;
       S.orders.forEach(o => { if (o.st === '待送达' && !(S.extreme && o.delay)) o.st = '已到门口'; });
       if (S.orders.some(o => o.st === '已到门口')) S.delivered = true;
       S.ov = 'report'; note(`下一位：${cur().kind} · ${cur().name} · ${cur().id}。机器报告单弹出。`);
@@ -1252,6 +1355,22 @@ function act(a, v) {
       note(`${name}：已应允。`); S.ov = ''; break;
     }
     case 'withHim': if (!S.deputy) return; S.withHim = true; S.ov = 'settle'; S.confirm=''; break;
+    case 'phone': {
+      const q = cur(); if (!q || S.phoneLeft <= 0) return;
+      const c = DATA.residents[q.id] || {}, h = c.home || { occupied: false, odd: false };
+      const r = rng(shiftSeed() + '|phone' + (TUNE.phonePerShift - S.phoneLeft));
+      const pool = !h.occupied ? POOL.phone.none
+        : (h.odd && q.kind === '回楼' ? POOL.phone.odd : POOL.phone[q.kind === '回楼' ? 'back' : 'out']);
+      const reply = pool[Math.floor(r() * pool.length)];
+      S.phoneLeft--; S.phoneCard = { occupied: h.occupied, reply };
+      S.ov = 'phone'; S.confirm = '';
+      note(`拨号：${c.zone || '—'} · ${q.id}。`); break;
+    }
+    case 'phoneNote': {
+      if (!S.phoneCard) return;
+      const line = `内线电话：${S.phoneCard.reply}`;
+      note(line); S.phoneLog = line; S.ov = ''; break;
+    }
     case 'deskBill':
       S.term.bill = true; unlock('许致', '两联骑缝 / 纸档签名口径');
       note('调安保联：已摊到桌面，两联逐项对齐。'); break;
@@ -1261,13 +1380,21 @@ function act(a, v) {
     }
     case 'paperLookup': {
       if (S.flips <= 0 || !q) return;
-      S.flips--; S.paper.id = q.id; note(`按证件号检索：${q.id}。翻档剩余 ${S.flips}。`); break;
+      if (S.paper.id === q.id && !S.paper.back) return;
+      S.flips--;
+      S.paper = { id:q.id, sign:false, marked:false, doubt:false, fold:0, back:false };
+      note(`按证件号检索：抽出 ${q.id} 三叠，翻档剩余 ${S.flips}。`); break;
     }
-    case 'paperFlip': S.paper.fold = +v; break;
-    case 'paperSign': S.paper.sign = true; unlock('许致', '两联骑缝 / 纸档签名口径'); note('比对签名：居民联签名字样与签名样本一致。'); break;
-    case 'paperMark': S.paper.marked = true; note('《居民变更记录》为准，标记在册。'); break;
-    case 'paperDoubt': S.paper.doubt = true; note('疑点便签已挂到本次查验记录。'); break;
-    case 'paperBack': S.paper.back = true; note('纸档放回，不消耗额外次数。'); break;
+    case 'paperFlip': S.paper.fold = +v; note(`翻到：${['原始申请表副本','签名样本','最新《居民变更记录》'][+v]}。`); break;
+    case 'paperSign': if (!S.paper.id || S.paper.back) return;
+      S.paper.sign = true; unlock('许致', '两联骑缝 / 纸档签名口径');
+      note(`比对签名：居民联签名字样${DATA.residents[S.paper.id]?.signMatch || ''}。`); break;
+    case 'paperMark': if (!S.paper.id || S.paper.back) return;
+      S.paper.marked = true; note(`《居民变更记录》为准，${DATA.residents[S.paper.id]?.inRegister ? '在册':'不在册'}。`); break;
+    case 'paperDoubt': if (!S.paper.id || S.paper.back) return;
+      S.paper.doubt = true; note('疑点便签已挂到本次查验记录。'); break;
+    case 'paperBack': if (!S.paper.id || S.paper.back) return;
+      S.paper.back = true; note('纸档放回，三叠归位，不消耗额外次数。'); break;
     case 'screen': S.term.screen = +v; break;
     case 'securityBill': S.term.bill = true; unlock('许致', '两联骑缝 / 纸档签名口径'); note('调安保联：两联编号、签发章、骑缝、签发日期、字迹逐项对齐。'); break;
     case 'stub': if (!S.stampStub) return; S.term.stub = true; note(`登记盖章存根：${S.stampStub}。`); break;
@@ -1287,13 +1414,25 @@ function act(a, v) {
       else if (v === 'seal' && S.cover && !S.sealed) { S.confirm=''; S.ov='confirmSeal'; }
       else if (v === 'radio' && S.cover && !S.radio) { S.radio=true; unlock('祁野', '封锁事件 / 封锁令签字栏'); note('切断广播。'); }
       else if (v === 'silent' && S.cover && !S.silent) { S.silent=true; unlock('祁野', '封锁事件 / 封锁令签字栏'); note('静默封门。'); }
-      else if (v === 'wait' && S.cover && !S.waited) { S.waited=true; note('等待收容局响应：90 秒。'); }
+      else if (v === 'wait' && S.cover && !S.waited) {
+        S.waited = true;
+        if (S.sealed) {
+          S.sealed = false; S.sealSec = 0;
+          note('收容局响应到达，90 秒倒计时结束，封锁解除，队列恢复。');
+        } else note('等待收容局响应：90 秒。');
+      }
       break;
     }
     case 'coverDo': S.cover = true; S.violations++; S.weekViolations++; S.suspicion++;
       S.traces.push(`第 ${S.cycle} 周目 第 ${S.shift} 班 打开保护罩`);
       S.ov='emergency'; S.confirm=''; note('打开保护罩，留痕。'); break;
-    case 'sealDo': S.sealed = true; S.ov='emergency'; S.confirm=''; note('紧急封闭。'); break;
+    case 'sealDo': {
+      S.sealed = true; S.gateOpen = false; S.sealSec = 90;
+      S.ov=''; S.confirm='';
+      S.traces.push(`第 ${S.cycle} 周目 第 ${S.shift} 班 紧急封闭`);
+      note('紧急封闭：内外闸同时落锁，广播转入收容局响应频道，队列暂停。点应急 → 等待收容局响应解除。');
+      break;
+    }
     case 'offAct': if (v === '休息') S.stamina += 5; if (v === '用餐') S.stamina += 3; if (v === '洗浴') S.sanity += 3; note(`${v}。`); break;
     case 'publicArchive': S.ov='publicArchive'; S.confirm=''; break;
     case 'rest': S.ov='restItem'; S.confirm=v; break;
@@ -1345,7 +1484,9 @@ function act(a, v) {
         note(`第 ${paidWeek} 周周薪 ${weekly}，扣本周违规 ${fine}，已入账。`);
       }
       S.shift++; S.qi = -1; S.phase = ''; S.settled = false;
-      S.flips = TUNE.flips; S.romanceShiftCount = 0; S.romanceState = []; S.cover=false; S.sealed=false; S.radio=false; S.silent=false; S.waited=false;
+      S.flips = TUNE.flips; S.romanceShiftCount = 0; S.romanceState = [];
+      S.cover=false; S.sealed=false; S.radio=false; S.silent=false; S.waited=false; S.sealSec=0;
+      S.phoneLeft = TUNE.phonePerShift; S.phoneCard = null; S.phoneLog = '';
       S.deputy=false; S.withHim=false; S.reception=false; S.storySeen=false; S.briefRead=false;
       S.stamped=null; S.gateOpen=false; S.writeoff=false; S.stampStub='';
       S.repute += TUNE.reputePerShift; S.stamina = Math.max(0, S.stamina - 6); S.sanity = Math.max(0, S.sanity - 2);
@@ -1486,6 +1627,8 @@ function render() {
   $('#tabs').innerHTML = Object.keys(map).map(k => btn(map[k], 'tab', k, S.tab === k ? 'class="on"' : '')).join('');
   $('#content').innerHTML = ({ check:checkHTML, paper:paperHTML, terminal:terminalHTML, off:offHTML })[S.tab]();
   $('#overlay').innerHTML = overlayHTML();
+  $('#title').className = TITLE ? 'show' : '';
+  $('#title').innerHTML = TITLE ? titleHTML() : '';
   save();
 }
 
@@ -1538,7 +1681,7 @@ function sfxKind(a, v) {
   if (a === 'next' || a === 'reportRead') return 'scan';
   if (a === 'gate') return 'gate';
   if (a === 'sealDo' || a === 'coverDo') return 'alarm';
-  if (a === 'pickup' || a === 'consent' || a === 'edict' || a === 'contact' || a === 'reception') return 'chime';
+  if (a === 'pickup' || a === 'consent' || a === 'edict' || a === 'contact' || a === 'reception' || a === 'phone') return 'chime';
   if (['paperLookup','paperFlip','paperSign','paperMark','paperBack','catalog','report','compare','archiveReport','review','eventOpen'].includes(a)) return 'paper';
   return 'tap';
 }
