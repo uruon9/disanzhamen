@@ -167,3 +167,62 @@ td.over{color:var(--red)}
 .curtain{height:26px;margin:-10px -10px 10px;border-bottom:1px solid #46545d;box-shadow:0 3px 10px rgba(0,0,0,.45);
   background:repeating-linear-gradient(90deg,#2a333a 0 12px,#1c242a 12px 20px,#36414a 20px 27px)}
 .subpage.rest{background:linear-gradient(180deg,#1a2228,#161d22)}
+
+/* 桌面单据台：纸摊在桌上，差异就地标红，章真盖在纸上 */
+.desk-bar{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin:0 0 8px;
+  color:var(--glass);font-size:11px;letter-spacing:2px;border-bottom:1px solid var(--line);padding-bottom:6px}
+.desk-hint{color:var(--dim);letter-spacing:0;font-size:10px}
+.desk-empty{border:1px dashed #3a4a55;padding:14px;color:var(--dim);font-size:11px;margin-bottom:8px}
+.desk-grid{display:grid;grid-template-columns:1fr;gap:10px;margin-bottom:10px}
+.sheet-paper{position:relative;color:#1b262c;border:1px solid #aab5b4;border-radius:1px;
+  background:repeating-linear-gradient(180deg,#d7dcda 0 22px,#d2d8d6 22px 23px),#d7dcda;
+  box-shadow:0 3px 0 #9ba8a8,0 8px 16px rgba(0,0,0,.45);padding:10px 10px 8px;font-size:11px}
+.sheet-paper:nth-child(even){transform:rotate(-.35deg)}
+.sheet-paper:nth-child(3n){transform:rotate(.3deg)}
+.p-head{display:flex;justify-content:space-between;align-items:baseline;gap:8px;
+  border-bottom:2px solid #46565c;padding-bottom:6px;margin-bottom:8px}
+.p-head b{font-size:12px;letter-spacing:2px;font-weight:700}
+.p-head small{color:#5b6a6f;font-size:10px;letter-spacing:0}
+.p-body{display:flex;flex-direction:column;gap:0}
+.dfield{display:flex;justify-content:space-between;gap:10px;align-items:baseline;
+  border-bottom:1px dotted #aeb9b7;padding:4px 2px}
+.dfield>span:first-child{color:#55666b;flex:0 0 auto}
+.dfield>span:last-child{text-align:right;word-break:break-all}
+.dfield i{display:block;color:#a3332e;font-style:normal;font-size:10px;letter-spacing:1px}
+.dfield.diff{background:rgba(163,51,46,.09);box-shadow:inset 3px 0 0 #a3332e;padding-left:7px}
+.dfield.diff>span:last-child{color:#8d2b27;font-weight:700}
+.p-foot{margin-top:8px;padding-top:6px;border-top:1px dashed #9facab;color:#66757a;font-size:10px}
+.p-foot button{font-size:10px;padding:2px 6px;min-width:0}
+.stamp-slot{position:relative;margin-top:10px;height:104px;border:1px dashed #98a6a6;border-radius:2px;
+  display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,.12)}
+.stamp-slot.sealed{border-color:transparent;background:none}
+.stamp-slot.old{border-style:solid;border-color:#aab5b4}
+.slot-label{position:absolute;top:5px;left:8px;color:#7c8b90;font-size:9px;letter-spacing:2px}
+.no-ink{color:#8b999e;font-size:10px;letter-spacing:2px}
+.ink{width:96px;height:96px;color:#b13630;transform:rotate(-8deg);
+  filter:drop-shadow(0 1px 0 rgba(120,30,25,.35))}
+.ink.just{animation:press .3s cubic-bezier(.2,1.5,.5,1) both}
+.ink.faded{color:#9c5c57;opacity:.72}
+@keyframes press{0%{opacity:0;transform:rotate(-8deg) scale(1.5);filter:blur(2px)}
+  60%{opacity:1;filter:blur(0)}100%{transform:rotate(-8deg) scale(1)}}
+.sheet-paper.ghost{background:#cbd2d0;opacity:.82;border-style:dashed}
+.ghost-body{display:flex;align-items:center;justify-content:center;min-height:54px}
+.sheet-paper.machine{background:repeating-linear-gradient(180deg,#d3dadb 0 22px,#cdd6d7 22px 23px)}
+.rline{display:grid;grid-template-columns:1fr auto auto;gap:8px;padding:3px 2px;border-bottom:1px dotted #aeb9b7}
+.rline span:nth-child(2){font-family:var(--mono)}
+.rline span:last-child{color:#5b6a6f;font-size:10px}
+.rline.over{background:rgba(163,51,46,.1);box-shadow:inset 3px 0 0 #a3332e;padding-left:7px}
+.rline.over span:last-child{color:#8d2b27;font-weight:700}
+.radvice{margin-top:7px;padding:5px 6px;border:1px solid #9facab;background:rgba(255,255,255,.2);font-size:10px}
+@media (min-width:900px){.desk-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.desk-index{margin:-2px 0 8px;padding:5px 8px;font-size:11px;color:#7c8b90;
+  border-left:2px solid #3a4a55;background:#161d22}
+.desk-index.has{color:var(--red);border-left-color:var(--red);background:rgba(163,51,46,.08)}
+@media (max-width:899px){
+  .sheet-paper{padding:8px 9px 6px;font-size:11px}
+  .dfield{padding:3px 2px}
+  .stamp-slot{height:92px}
+  .ink{width:86px;height:86px}
+}
+.p-head b{letter-spacing:1px;font-size:11px;white-space:nowrap}
+.p-head small{max-width:46%;text-align:right;line-height:1.4}

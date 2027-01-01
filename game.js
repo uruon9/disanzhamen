@@ -538,7 +538,7 @@ function fresh() {
     unreturnedList: [], pendingIds: [], roster: {}, equip: {},
     event: null, eventSeen: false, eventSerial: 0,
     romanceSeen: [], romanceCard: null, romanceName: '', romanceSerial: 0,
-    romanceQueue: '', romanceState: [], romanceShiftCount: 0, lastRomanceName: '',
+    romanceQueue: '', romanceState: [], romanceShiftCount: 0, lastRomanceName: '', inkFresh: false,
     stampStub: '', settled: false,
     baselines: {}, stubArchive: [], traces: [], meta: blankMeta(),
     log: [], textSpeed: '标准', audio: '开', shopCat: '装备', archiveTab: '图鉴',
@@ -651,6 +651,129 @@ function glassHTML() {
 }
 
 /* ---------- 各 tab ---------- */
+/* 桌面单据台：把已递交的文件一次摊开，两两对不上的字段就地标红。
+   只显示"对不上"，不给处置结论；判定仍在印章位落章。 */
+function inkStamp(kind, shiftText, faded, fresh) {
+  const label = kind === '放行章' ? '放 行' : kind === '复核扣留章' ? '复 核 扣 留' : '上 报 收 容';
+  return `<svg class="ink${faded ? ' faded' : ''}${fresh ? ' just' : ''}" viewBox="0 0 120 120" aria-label="${esc(kind)}">
+    <circle cx="60" cy="60" r="52" fill="none" stroke="currentColor" stroke-width="4"/>
+    <circle cx="60" cy="60" r="45" fill="none" stroke="currentColor" stroke-width="1.4"/>
+    <text x="60" y="55" text-anchor="middle" font-size="21" font-weight="700" fill="currentColor" letter-spacing="2">${label}</text>
+    <text x="60" y="76" text-anchor="middle" font-size="9" fill="currentColor" letter-spacing="1">第叁闸门 · 门禁署</text>
+    <text x="60" y="94" text-anchor="middle" font-size="9" fill="currentColor">${esc(shiftText || '')}</text>
+    <path d="M60 8v6M60 106v6M8 60h6M106 60h6" stroke="currentColor" stroke-width="2"/>
+  </svg>`;
+}
+function deskFlags(q) {
+  const c = q ? DATA.residents[q.id] : null;
+  if (!c) return {};
+  return {
+    valid: c.valid !== '有效',
+    seam: c.seam !== '齐',
+    sign: c.signMatch !== '与样本一致',
+    register: !c.inRegister,
+    stubShift: q.kind === '回楼' && !c.stubShiftOk,
+  };
+}
+function deskField(k, v, bad, hint) {
+  return `<div class="dfield${bad ? ' diff' : ''}"><span>${esc(k)}</span><span>${esc(v)}${bad && hint ? `<i>${esc(hint)}</i>` : ''}</span></div>`;
+}
+function deskPaper(title, sub, rows, extra, stampHTML) {
+  return `<div class="sheet-paper"><div class="p-head"><b>${esc(title)}</b><small>${esc(sub)}</small></div>
+    <div class="p-body">${rows.join('')}</div>${stampHTML || ''}${extra || ''}</div>`;
+}
+function deskHTML() {
+  const q = cur();
+  if (!q) return '<div class="desk-empty">桌面待收件。点「下一位」叫号后，文书会摊在这里。</div>';
+  const c = DATA.residents[q.id] || {};
+  const f = deskFlags(q);
+  const back = S.phase === '回楼';
+  const rows = (DATA.scan[q.id]?.[S.phase] || DATA.scan[q.id]?.out || []);
+  const rp = DATA.reports[repKey()] || {};
+  const over = rows.filter(x => x[3]).length;
+  const billOn = S.term.bill, paperOn = S.paper.id === q.id;
+
+  const idCard = deskPaper('身 份 证 件', `证件号 ${q.id}`, [
+    deskField('姓名', c.name || q.name, false),
+    deskField('住址区', c.zone || '—', false),
+    deskField('签发日期', c.issued || '—', false),
+    deskField('有效期', c.valid || '—', f.valid, '与底档不符'),
+    deskField('签发章样式', c.stamp || '—', false),
+    deskField('小照片底档', c.photo || '—', false),
+  ], `<div class="p-foot">门禁署核发 · 出楼、回楼均须出示</div>`);
+
+  const residentCard = back
+    ? deskPaper('回 楼 核 验 单', '盖章件 · 居民回楼时出示', [
+        deskField('证件号', q.id, false),
+        deskField('签收字迹', c.sign || '—', false),
+        deskField('盖章班次', c.stubShiftOk ? '与本班一致' : '对不上', f.stubShift, '与存根不符'),
+        deskField('原放行班次', S.roster[q.id]?.stampShift ? `第 ${S.roster[q.id].stampShift} 班` : '—', false),
+      ], `<div class="p-foot">须与身份证件一并出示 · 再过一次全身扫描</div>`,
+      `<div class="stamp-slot old"><span class="slot-label">原 盖 章 处</span>
+         ${S.roster[q.id]?.stampName
+            ? inkStamp(S.roster[q.id].stampName, `第 ${S.roster[q.id].stampShift || '?'} 班`, !!f.stubShift)
+            : '<span class="no-ink">无盖章件</span>'}
+       </div>`)
+    : deskPaper('出 楼 申 请 单 · 居 民 联', '居民出楼时递交', [
+        deskField('两联编号', c.billNo || '—', false),
+        deskField('签发章', c.stamp || '—', false),
+        deskField('骑缝', c.seam || '—', f.seam, '与安保联不符'),
+        deskField('签发日期', c.issued || '—', false),
+        deskField('签名字样', c.signMatch || '—', f.sign, '与纸档签名样本不符'),
+        deskField('外出事由', c.reason || '—', false),
+        deskField('返回时段', c.ret || '—', false),
+      ], `<div class="p-foot">与安保联逐项对齐后方可盖章</div>`);
+
+  /* 章盖在纸上：出楼盖回楼核验单交居民带走，回楼盖本班处置存根 */
+  const stampCard = deskPaper(back ? '本 班 处 置 存 根' : '回 楼 核 验 单',
+    back ? '当班留存 · 不交居民' : '待盖章 · 放行时交居民带走', [
+      deskField('班次 / 位次', `第 ${S.shift} 班 · 第 ${S.qi+1} 位`, false),
+      deskField('证件号', q.id, false),
+      deskField('队列类型', S.phase, false),
+      deskField('盖章状态', S.stamped ? '已盖章 · 不可逆' : '待盖章', false),
+    ], `<div class="p-foot">${back ? '与回楼核验单盖章件一并归档' : '居民回楼时须出示此盖章件'}</div>`,
+    `<div class="stamp-slot${S.stamped ? ' sealed' : ''}"><span class="slot-label">盖 章 处</span>
+       ${S.stamped ? inkStamp(S.stamped, `第 ${S.shift} 班`, false, !!S.inkFresh) : '<span class="no-ink">待落章</span>'}
+     </div>`);
+
+  const billCard = billOn ? deskPaper('出 楼 申 请 单 · 安 保 联', '事先留存于安保', [
+      deskField('两联编号', c.billNo || '—', false),
+      deskField('签发章', c.stamp || '—', false),
+      deskField('骑缝', '齐', false),
+      deskField('签发日期', c.issued || '—', false),
+      deskField('留存字样', c.sign || '—', false),
+      deskField('在册', c.inRegister ? '是' : '否', f.register, '变更记录为准'),
+    ], `<div class="p-foot">官方留存联 · 与居民联比对</div>`)
+    : `<div class="sheet-paper ghost"><div class="p-head"><b>出 楼 申 请 单 · 安 保 联</b><small>尚未调取</small></div>
+        <div class="p-body ghost-body">${btn('调安保联','deskBill','','class="primary"')}</div></div>`;
+
+  const paperCard = paperOn ? deskPaper('纸 质 档 案 · 底 档', '原始申请表副本 / 签名样本', [
+      deskField('签名字样', c.sign || '—', false),
+      deskField('签名字迹基准', '与样本一致', false),
+      deskField('有效期基准', '有效', false),
+      deskField('骑缝基准', '齐', false),
+      deskField('变更记录', c.change || '无变更', false),
+      deskField('在册', c.inRegister ? '是' : '否', f.register, '变更记录为准'),
+    ], `<div class="p-foot">翻档剩余 ${S.flips} 次</div>`)
+    : `<div class="sheet-paper ghost"><div class="p-head"><b>纸 质 档 案 · 底 档</b><small>未抽出</small></div>
+        <div class="p-body ghost-body">${btn('翻底档','deskPaper','',S.flips<=0?'disabled':'class="primary"')}</div></div>`;
+
+  const machineCard = `<div class="sheet-paper machine"><div class="p-head"><b>机 器 报 告 单</b><small>报-${S.qi+1} · 建议，非处置</small></div>
+    <div class="p-body">${rows.map(([k,v,base,o]) =>
+      `<div class="rline${o ? ' over' : ''}"><span>${esc(k)}</span><span>${esc(v)}</span><span>${o ? '越界' : '范围内'}</span></div>`).join('')}
+      <div class="radvice">机器结论：${esc(rp.advice || '建议放行')}（建议，非处置）</div>
+      ${rp.diff ? `<div class="radvice">出入差值：${rp.diff.join(' / ')}</div>` : ''}
+    </div>
+    <div class="p-foot">越界 ${over} 行 · ${btn('调阅本次报告单','report')}</div></div>`;
+
+  const labels = { valid:'有效期', seam:'骑缝', sign:'签名字样', register:'在册', stubShift:'盖章班次' };
+  const diffs = Object.keys(f).filter(k => f[k]).map(k => labels[k]);
+  return `<div class="desk-bar"><span>桌 面 单 据 台</span><span class="desk-hint">红边即对不上，只标差异，不给结论</span></div>
+    <div class="desk-index ${diffs.length ? 'has' : ''}">${diffs.length
+      ? `对不上 ${diffs.length} 处：${esc(diffs.join(' · '))}` : '本件各栏对齐'}</div>
+    <div class="desk-grid">${idCard}${stampCard}${residentCard}${machineCard}${billCard}${paperCard}</div>`;
+}
+
 function checkHTML() {
   const q = cur();
   const canNext = S.qi < DATA.queue.length - 1 && (S.qi === -1 || S.gateOpen || (S.stamped && S.stamped !== '放行章') || S.writeoff);
@@ -658,7 +781,7 @@ function checkHTML() {
   const sbtn = (label, act, v, on, dis) => btn(label, act, v, `${on ? 'class="on"' : ''} ${dis ? 'disabled' : ''}`);
   const stamps = ['放行章', '复核扣留章', '上报收容局章'].map(x =>
     sbtn(x, 'stamp', x, S.stamped === x, !canStamp)).join('');
-  return `
+  return `${deskHTML()}
   <div class="panel"><h3>递 交 位</h3>
     <div class="field"><span>当前队列</span><span>${q ? `${q.kind} · ${q.name} · ${q.id}` : '未叫号'}</span></div>
     <div class="field"><span>已收文书</span><span>${S.collected ? (S.phase === '出楼' ? '身份证件 / 出楼申请单·居民联' : '身份证件 / 回楼核验单（盖章件）') : '—'}</span></div>
@@ -1004,6 +1127,7 @@ function overlayHTML() {
 
 /* ---------- 动作 ---------- */
 function act(a, v) {
+  S.inkFresh = false;
   const q = cur();
   sfx(sfxKind(a, v));
   switch (a) {
@@ -1058,7 +1182,11 @@ function act(a, v) {
         if (S.stamped === '放行章') markCodex(q.entity, '放过');
       }
       S.stance += S.stamped === '放行章' ? -1 : 1;
-      note(`落章：${S.stamped}。不可逆。`);
+      S.inkFresh = true;
+      note(`落章：${S.stamped}。不可逆。章样已压在桌面文书上。`);
+      if (q) S.roster[q.id] = Object.assign({}, S.roster[q.id] || {}, {
+        stampName: S.stamped, stampShift: S.shift,
+      });
       if (S.stamped === '放行章' && S.phase === '出楼') {
         S.unreturnedList.push(q.name); S.stampStub = `第 ${S.shift} 班 · 第 ${S.qi+1} 位`;
       }
@@ -1072,7 +1200,7 @@ function act(a, v) {
         const rows = DATA.scan[q.id]?.out || DATA.scan[q.id]?.[q.kind];
         const baseline = (rows||[]).map(x=>x[1]);
         S.baselines[q.id] = { rows: baseline, shift: S.shift };
-        S.roster[q.id] = Object.assign({}, DATA.residents[q.id], {
+        S.roster[q.id] = Object.assign({}, S.roster[q.id] || DATA.residents[q.id], {
           baseRows: baseline, stubShift: S.shift, entity: q.entity || null,
         });
         if (!S.pendingIds.includes(q.id)) S.pendingIds.push(q.id);
@@ -1124,6 +1252,13 @@ function act(a, v) {
       note(`${name}：已应允。`); S.ov = ''; break;
     }
     case 'withHim': if (!S.deputy) return; S.withHim = true; S.ov = 'settle'; S.confirm=''; break;
+    case 'deskBill':
+      S.term.bill = true; unlock('许致', '两联骑缝 / 纸档签名口径');
+      note('调安保联：已摊到桌面，两联逐项对齐。'); break;
+    case 'deskPaper': {
+      if (S.flips <= 0 || !q) return;
+      S.flips--; S.paper.id = q.id; note(`翻底档：${q.id} 已摊到桌面。翻档剩余 ${S.flips}。`); break;
+    }
     case 'paperLookup': {
       if (S.flips <= 0 || !q) return;
       S.flips--; S.paper.id = q.id; note(`按证件号检索：${q.id}。翻档剩余 ${S.flips}。`); break;
